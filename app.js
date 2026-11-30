@@ -67,6 +67,11 @@ function semesterOptions(selected) {
 
 function semesterCode(term) { const i = SEMESTERS.findIndex(s => s.id === term); if (i < 0) return ''; const saved = plan.termDates?.[term]; return /^20\d{2}(20|40)$/.test(saved || '') ? saved : `${plan.startYear + Math.floor((i + 1) / 2)}${i % 2 ? '20' : '40'}`; }
 function semesterLabel(term) { const code = semesterCode(term); return code ? `${code.endsWith('20') ? 'Spring' : 'Fall'} ${code.slice(0, 4)}` : term; }
+function academicYearForTerms(fallCode, springCode) {
+  if (!/^20\d{2}40$/.test(fallCode) || !/^20\d{2}20$/.test(springCode)) return null;
+  const fallYear = Number(fallCode.slice(0, 4));
+  return Number(springCode.slice(0, 4)) === fallYear + 1 ? fallYear : null;
+}
 function calendarTermOptions(selected) { let options = /^20\d{2}(20|40)$/.test(selected || '') && selected < '202020' ? `<option value="${selected}" selected hidden>${selected.endsWith('20') ? 'Spring' : 'Fall'} ${selected.slice(0, 4)} (previously saved)</option>` : ''; for (let year = 2020; year <= 2040; year++) for (const [suffix, season] of [['20', 'Spring'], ['40', 'Fall']]) { const code = `${year}${suffix}`; options += `<option value="${code}" ${code === selected ? 'selected' : ''}>${season} ${year}</option>`; } return options; }
 
 async function init() {
@@ -767,8 +772,10 @@ function renderPlanner() {
   const years = [...new Set(SEMESTERS.map(semester => semester.year))];
   $('#selectedCourses').innerHTML = `<div class="semester-table-head"><span>Academic year</span><b>Fall</b><b>Spring</b></div>${years.map(year => {
     const terms = SEMESTERS.filter(semester => semester.year === year);
-    const fallYear = plan.startYear + Math.floor(SEMESTERS.indexOf(terms[0]) / 2);
-    return `<div class="semester-table-row"><div class="semester-year"><span>${fallYear}–${fallYear + 1}</span><small>Plan up to six classes per term</small></div>${terms.map(semesterCell).join('')}</div>`;
+    const fallYear = academicYearForTerms(semesterCode(terms[0].id), semesterCode(terms[1].id));
+    const yearOptions = Array.from({ length: 20 }, (_, index) => 2020 + index).map(value => `<option value="${value}" ${value === fallYear ? 'selected' : ''}>${value}–${value + 1}</option>`).join('');
+    const label = fallYear === null ? `${semesterLabel(terms[0].id)} / ${semesterLabel(terms[1].id)}` : `${fallYear}–${fallYear + 1}`;
+    return `<div class="semester-table-row"><div class="semester-year"><span class="academic-year-print">${label}</span><label class="academic-year-picker">Academic year<select data-academic-year="${terms[0].id}" data-spring-term="${terms[1].id}" aria-label="Academic year for ${year}">${fallYear === null || fallYear < 2020 || fallYear > 2039 ? `<option value="" selected disabled>${escapeHtml(label)}</option>` : ''}${yearOptions}</select></label><small>Changing the year updates both semesters; saved classes remain.</small></div>${terms.map(semesterCell).join('')}</div>`;
   }).join('')}`;
 
   const progress = geProgress();
@@ -851,6 +858,12 @@ function addCourseFromInput(codeOverride, termOverride) {
 }
 
 function bindPlannerResultEvents() {
+  $$('[data-academic-year]').forEach(select => select.addEventListener('change', () => {
+    const year = Number(select.value);
+    if (!Number.isInteger(year) || year < 2020 || year > 2039) return;
+    plan.termDates = { ...plan.termDates, [select.dataset.academicYear]: `${year}40`, [select.dataset.springTerm]: `${year + 1}20` };
+    savePlan(); renderPlanner(); loadTermSchedules();
+  }));
   $$('[data-remove-major]').forEach(button => button.addEventListener('click', () => { plan.majors = plan.majors.filter(id => id !== button.dataset.removeMajor); savePlan(); renderPlanner(); }));
   $$('[data-remove-minor]').forEach(button => button.addEventListener('click', () => { plan.minors = plan.minors.filter(slug => slug !== button.dataset.removeMinor); savePlan(); renderPlanner(); }));
   $$('[data-action="remove-course"]').forEach(button => button.addEventListener('click', () => {
@@ -1234,6 +1247,7 @@ if (typeof module !== 'undefined' && module.exports) {
   module.exports = {
     setTestState(nextData, nextPlan) { data = nextData; plan = normalizePlanShape(nextPlan); },
     courseAvailability,
+    academicYearForTerms,
     explicitCatalogChoices,
     auditCourseChoices,
     availableCoursesForTerm,
