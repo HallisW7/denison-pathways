@@ -397,6 +397,43 @@ function programCourseGroups(kind, program, track) {
   return groups.map(group => group.codes);
 }
 
+// Only group adjacent catalog table rows explicitly joined by "or".
+// Prerequisite notes and elective pools are not single-course alternatives.
+function explicitCatalogChoices(text = '', pool = []) {
+  const allowed = new Set(pool), groups = [];
+  let previous = '', active = null, preceding = '', multipleNeeded = false;
+  for (const raw of text.split(/\r?\n/)) {
+    const line = raw.trim();
+    const alternative = line.match(/^or\s+([A-Z]{2,6}\s+\d{3}[A-Z-]*)\b/i);
+    if (alternative && previous && !multipleNeeded && allowed.has(alternative[1].toUpperCase())) {
+      if (!active) { active = [previous]; groups.push(active); }
+      const code = alternative[1].toUpperCase();
+      if (!active.includes(code)) active.push(code);
+      previous = code;
+      continue;
+    }
+    const row = line.match(/^([A-Z]{2,6}\s+\d{3}[A-Z-]*)(?=[A-Z\s]|$)/);
+    previous = row && allowed.has(row[1]) ? row[1] : '';
+    multipleNeeded = previous ? /\b(?:two|three|four|five|six|2|3|4|5|6)\b/i.test(preceding) : false;
+    if (line && !row && !alternative) preceding = line;
+    active = null;
+  }
+  return groups.filter(group => group.length > 1);
+}
+
+function auditCourseChoices(kind, program, track, selectedCourses = plan.courses) {
+  const pool = programCourses(kind, program, track);
+  const text = kind === 'major' ? track?.text || program.requirementsText || '' : program.minorText || program.requirementsText || '';
+  const choices = explicitCatalogChoices(text, pool);
+  const selected = new Map(selectedCourses.map(item => [item.code, item]));
+  const superseded = new Set();
+  // Prerequisites named only in explanatory notes are not extra minor requirements.
+  if (kind === 'minor' && program.slug === 'machine-learning' && ['completed', 'current'].includes(selected.get('MATH 145')?.status)) {
+    ['MATH 130', 'MATH 135'].forEach(code => { if (!selected.has(code)) superseded.add(code); });
+  }
+  return { choices, superseded };
+}
+
 function programTarget(kind, program, track, groupCount) {
   const explicit = kind === 'major' ? track?.requiredCourseCount : program.minorRequiredCourseCount;
   const text = kind === 'major' ? track?.text || program.requirementsText : program.minorText || program.requirementsText;
@@ -903,6 +940,7 @@ function openCourse(code) {
 }
 
 function programAuditRule(rule, pool) {
+  if (/\bprerequisites?\b/i.test(rule)) return { state: 'review', detail: 'Prerequisite guidance; check placement and course history.' };
   const selected = new Map(plan.courses.map(item => [item.code, item]));
   const statusFor = codes => {
     const items = codes.map(code => selected.get(code)).filter(Boolean);
@@ -961,16 +999,30 @@ function renderProgram(slug, preferredKind, trackId) {
   const rules = requirementHighlights(context.text).map(rule => ({ rule, ...programAuditRule(rule, context.pool) }));
   const ruleList = rules.length ? rules.map(item => `<li class="audit-rule ${item.state}"><span>${item.state === 'met' ? '✓' : item.state === 'scheduled' ? '◐' : item.state === 'needed' ? '○' : '?'}</span><div><b>${escapeHtml(item.rule)}</b><small>${escapeHtml(item.detail)}</small></div></li>`).join('') : '<li class="audit-rule review"><span>?</span><div><b>No machine-readable rule summary was available.</b><small>Use the official wording below and confirm with your advisor.</small></div></li>';
   const checklistOrder = { completed: 0, current: 1, planned: 2, unplanned: 3 };
-  const courseChecklist = context.pool.map(code => {
+  const { choices, superseded } = auditCourseChoices(context.kind, program, context.track);
+  const choiceByCode = new Map(choices.flatMap(group => group.map(code => [code, group])));
+  const courseChecklist = context.pool.filter(code => !superseded.has(code)).map(code => {
     const course = data.courses.find(item => item.code === code);
     if (!course) return null;
     const selectedItem = plan.courses.find(item => item.code === code);
     const state = selectedItem?.status || 'unplanned';
     const icon = state === 'completed' ? '✓' : state === 'current' ? '◐' : state === 'planned' ? '◆' : '□';
-    const label = state === 'completed' ? 'Completed' : state === 'current' ? 'In progress' : state === 'planned' ? 'Planned' : 'Not scheduled';
+    const prerequisiteOnly = context.kind === 'minor' && program.slug === 'machine-learning' && ['MATH 130', 'MATH 135'].includes(code);
+    const label = state === 'completed' ? 'Completed' : state === 'current' ? 'In progress' : state === 'planned' ? 'Planned' : prerequisiteOnly ? 'Possible prerequisite' : 'Not scheduled';
     return { course, state, icon, label };
   }).filter(Boolean).sort((a, b) => checklistOrder[a.state] - checklistOrder[b.state] || a.course.code.localeCompare(b.course.code, undefined, { numeric: true }));
-  const checklistHtml = courseChecklist.map(item => `<li class="program-course-item ${item.state}"><span class="course-check-icon">${item.icon}</span><button data-audit-course="${item.course.code}"><b>${item.course.code}</b><span>${escapeHtml(item.course.title)}</span></button><small>${item.label}</small>${item.state === 'unplanned' ? `<button class="audit-add" data-add-code="${item.course.code}">+ Add</button>` : ''}</li>`).join('');
+  const renderAuditItem = item => `<li class="program-course-item ${item.state}"><span class="course-check-icon">${item.icon}</span><button data-audit-course="${item.course.code}"><b>${item.course.code}</b><span>${escapeHtml(item.course.title)}</span></button><small>${item.label}</small>${item.state === 'unplanned' ? `<button class="audit-add" data-add-code="${item.course.code}">+ Add</button>` : ''}</li>`;
+  const renderedChoices = new Set();
+  const checklistHtml = courseChecklist.map(item => {
+    const group = choiceByCode.get(item.course.code);
+    if (!group) return renderAuditItem(item);
+    const key = group.join('|');
+    if (renderedChoices.has(key)) return '';
+    renderedChoices.add(key);
+    const options = courseChecklist.filter(option => group.includes(option.course.code));
+    const selectedOption = options.find(option => option.state !== 'unplanned');
+    return `<li class="audit-choice-group"><strong>Catalog alternatives</strong><small>${selectedOption ? `${escapeHtml(selectedOption.course.code)} is ${escapeHtml(selectedOption.label.toLowerCase())}; review the catalog for any additional category rules.` : 'Review these alternatives and their catalog rules.'}</small><ul>${options.map(renderAuditItem).join('')}</ul></li>`;
+  }).join('');
   const checklistTarget = context.courseTarget || context.pool.length || 1;
   const checklistPercent = Math.min(100, Math.round((selectedItems.length / checklistTarget) * 100));
   const title = context.kind === 'major' && context.track?.label !== 'Major' ? `${program.name} — ${context.track.label}` : `${program.name} ${context.kind}`;
@@ -1182,6 +1234,8 @@ if (typeof module !== 'undefined' && module.exports) {
   module.exports = {
     setTestState(nextData, nextPlan) { data = nextData; plan = normalizePlanShape(nextPlan); },
     courseAvailability,
+    explicitCatalogChoices,
+    auditCourseChoices,
     availableCoursesForTerm,
     geProgress,
     recommendationData,
