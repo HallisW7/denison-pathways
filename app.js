@@ -740,8 +740,8 @@ function renderPlanner() {
   const total = progress.reduce((sum, requirement) => sum + requirement.count, 0);
   $('#coverageSummary').textContent = `${met} completed · ${plannedMet} in plan of ${total}`;
   $('#progressCards').innerHTML = progress.map(requirement => `<button type="button" class="progress-card ${requirement.complete ? 'complete' : requirement.planComplete ? 'planned-complete' : ''}" data-ge-id="${requirement.needsLab ? 'LAB' : requirement.id}" aria-label="Show classes that fulfill ${escapeHtml(requirement.label)}">
-    <div class="progress-icon">${requirement.complete ? '✓' : `${requirement.completedCount}/${requirement.count}`}</div>
-    <div><strong>${escapeHtml(requirement.label)}</strong><small>${requirement.complete ? 'Completed' : requirement.planComplete ? 'Covered by current/future plan' : requirement.needsLab ? 'Lab science still needed' : `${requirement.count - requirement.countMet} not yet planned`}${requirement.matched.length ? ` · ${requirement.matched.map(course => course.code).join(', ')}` : ''}</small><span class="progress-action">See matching classes →</span></div>
+    <div class="progress-icon">${requirement.complete ? '✓' : `${requirement.countMet}/${requirement.count}`}</div>
+    <div><strong>${escapeHtml(requirement.label)}</strong><small>${requirement.complete ? 'Completed' : requirement.planComplete ? `Covered in plan · ${requirement.completedCount} completed` : requirement.needsLab ? `Lab science still needed · ${requirement.completedCount} completed` : `${requirement.count - requirement.countMet} not yet planned · ${requirement.completedCount} completed`}${requirement.matched.length ? ` · ${requirement.matched.map(course => course.code).join(', ')}` : ''}</small><span class="progress-action">See matching classes →</span></div>
   </button>`).join('');
 
   const graduationRules = data.graduation.requirements;
