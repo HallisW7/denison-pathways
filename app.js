@@ -1,4 +1,6 @@
 let data;
+let scheduleData = null;
+let scheduleLimit = 30;
 let visibleLimit = 30;
 let recommendedDraft = [];
 const STORAGE_KEY = 'denisonPathwaysPlanV1';
@@ -79,6 +81,32 @@ async function init() {
   renderProgram(data.programs.find(program => program.kinds.includes('major'))?.slug || data.programs[0].slug);
   renderPlanner();
   renderMajorComparison();
+  loadSchedule();
+}
+
+async function loadSchedule() {
+  try {
+    const response = await fetch('data/schedule.json', { cache: 'no-cache' });
+    if (!response.ok) throw new Error('Schedule unavailable');
+    scheduleData = await response.json();
+    $('#scheduleTitle').textContent = scheduleData.term;
+    $('#scheduleUpdated').textContent = `Updated ${new Date(scheduleData.retrievedAt).toLocaleDateString()}`;
+    renderSchedule();
+  } catch (_) {
+    $('#scheduleCount').textContent = 'Schedule data is unavailable. Please use Denison’s class search.';
+    $('#scheduleMore').hidden = true;
+  }
+}
+
+function renderSchedule() {
+  if (!scheduleData) return;
+  const query = $('#scheduleSearch').value.trim().toLowerCase();
+  const results = scheduleData.sections.filter(section => `${section.code} ${section.title} ${section.instructors.join(' ')} ${section.attributes.join(' ')}`.toLowerCase().includes(query));
+  $('#scheduleCount').textContent = `${results.length.toLocaleString()} sections found`;
+  const formatTime = value => value && /^\d{4}$/.test(value) ? `${Number(value.slice(0, 2)) % 12 || 12}:${value.slice(2)} ${Number(value.slice(0, 2)) < 12 ? 'a.m.' : 'p.m.'}` : 'Time to be announced';
+  $('#scheduleResults').innerHTML = results.slice(0, scheduleLimit).map(section => `<article class="schedule-card"><div><strong>${escapeHtml(section.code)} · ${escapeHtml(section.section)} · CRN ${escapeHtml(section.crn)}</strong><h3>${escapeHtml(section.title)}</h3><p>${escapeHtml(section.instructors.join(', ') || 'Instructor to be announced')}</p>${section.meetings.map(meeting => `<p>${escapeHtml(meeting.days.map(day => day.slice(0, 3)).join(', ') || 'Days to be announced')} · ${escapeHtml(formatTime(meeting.start))}${meeting.end ? `–${escapeHtml(formatTime(meeting.end))}` : ''}${meeting.building ? ` · ${escapeHtml(meeting.building)} ${escapeHtml(meeting.room || '')}` : ''}</p>`).join('')}<div class="tag-row">${section.attributes.map(attribute => `<span class="tag">${escapeHtml(attribute)}</span>`).join('')}</div></div>${data.courses.some(course => course.code === section.code) ? `<button class="schedule-add secondary-button" data-code="${escapeHtml(section.code)}">Add to plan</button>` : ''}</article>`).join('') || '<p>No sections match your search.</p>';
+  $('#scheduleMore').hidden = results.length <= scheduleLimit;
+  $$('.schedule-add').forEach(button => button.addEventListener('click', () => { addCourseFromInput(button.dataset.code); button.textContent = plan.courses.some(item => item.code === button.dataset.code) ? 'In your plan' : 'Unable to add'; }));
 }
 
 function programOptions(kind) {
@@ -965,6 +993,8 @@ function feedbackIssueUrl(type, message) {
 }
 
 function bindEvents() {
+  $('#scheduleSearch').addEventListener('input', () => { scheduleLimit = 30; renderSchedule(); });
+  $('#scheduleMore').addEventListener('click', () => { scheduleLimit += 30; renderSchedule(); });
   $$('.tab').forEach(tab => tab.addEventListener('click', () => {
     switchView(tab.dataset.view);
     if (tab.dataset.view === 'electives') renderElectives();
