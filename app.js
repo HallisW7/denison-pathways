@@ -95,15 +95,20 @@ async function init() {
 async function loadTermSchedules() {
   await Promise.all(SEMESTERS.map(async semester => {
     const code = semesterCode(semester.id);
-    if (schedulesByTerm.has(code)) return;
-    try {
-      const response = await fetch(`data/schedule-${code}.json`, { cache: 'no-cache' });
-      if (!response.ok) return;
-      const result = await response.json();
-      if (result.termCode === code && Array.isArray(result.sections) && result.sections.length === result.total && result.total >= 100) schedulesByTerm.set(code, result);
-    } catch (_) { /* Term is not available yet. */ }
+    await loadScheduleForCode(code);
   }));
   renderPlanner();
+}
+
+async function loadScheduleForCode(code) {
+  if (schedulesByTerm.has(code)) return schedulesByTerm.get(code);
+  try {
+    const response = await fetch(`data/schedule-${code}.json`, { cache: 'no-cache' });
+    if (!response.ok) return null;
+    const result = await response.json();
+    if (result.termCode === code && Array.isArray(result.sections) && result.sections.length === result.total && result.total >= 100) { schedulesByTerm.set(code, result); return result; }
+  } catch (_) { /* Term is not available yet. */ }
+  return null;
 }
 
 function courseAvailability(code, term, schedule = schedulesByTerm.get(semesterCode(term))) {
@@ -177,7 +182,12 @@ function fillFilters() {
   plan.majors = plan.majors.map(value => value.includes('::') ? value : data.programs.find(program => program.slug === value)?.majorTracks?.[0]?.id).filter(Boolean);
   plan.minors = plan.minors.filter(slug => data.programs.some(program => program.slug === slug && program.kinds.includes('minor')));
   savePlan();
-  $('#courseOptions').innerHTML = data.courses.map(course => `<option value="${course.code}">${escapeHtml(course.title)}</option>`).join('');
+}
+
+function availableCoursesForTerm(term, courses = data.courses, schedule = schedulesByTerm.get(semesterCode(term))) {
+  if (!schedule || schedule.termCode !== semesterCode(term)) return [];
+  const offered = new Set(schedule.sections.map(section => section.code));
+  return courses.filter(course => offered.has(course.code));
 }
 
 function selectedCourseRecords() {
@@ -688,6 +698,10 @@ function renderPlanner() {
   const entryTerm = $('#plannerCourseTerm').value;
   $('#plannerCourseTerm').innerHTML = semesterOptions(entryTerm);
   $('#calendarTerm').innerHTML = calendarTermOptions(semesterCode($('#plannerCourseTerm').value));
+  const selectedTerm = $('#plannerCourseTerm').value;
+  const availableCourses = availableCoursesForTerm(selectedTerm);
+  $('#courseOptions').innerHTML = availableCourses.map(course => `<option value="${course.code}">${escapeHtml(course.title)}</option>`).join('');
+  $('#plannerCourseInput').placeholder = schedulesByTerm.has(semesterCode(selectedTerm)) ? `Search ${semesterLabel(selectedTerm)} courses` : `Schedule unavailable for ${semesterLabel(selectedTerm)}`;
   const electiveTerm = $('#electiveTerm').value;
   $('#electiveTerm').innerHTML = semesterOptions(electiveTerm);
   const majors = selectedMajors();
@@ -770,8 +784,9 @@ function renderPlanner() {
       ${program.catalogOnlyReferences?.length ? `<p class="catalog-only"><b>Catalog-only or legacy references:</b> ${escapeHtml(program.catalogOnlyReferences.join(', '))}. These are not recommended as current courses.</p>` : ''}<small>Course totals are planning coverage, not an official completion decision. Alternatives, grades, residency, and approvals still require advisor review.</small><button class="view-program-button" data-program="${program.slug}">View full requirements</button></article>`;
   }).join('') : '<div class="program-empty">Choose a preferred major or minor to add program-specific recommendations.</div>';
 
-  const recommendations = recommendationData();
-  $('#recommendationCount').textContent = `${recommendations.length} options found`;
+  const availableCodes = new Set(availableCourses.map(course => course.code));
+  const recommendations = recommendationData().filter(item => availableCodes.has(item.course.code));
+  $('#recommendationCount').textContent = schedulesByTerm.has(semesterCode(selectedTerm)) ? `${recommendations.length} options for ${semesterLabel(selectedTerm)}` : `${semesterLabel(selectedTerm)} schedule unavailable`;
   $('#recommendations').innerHTML = recommendations.slice(0, 18).map(({ course, reasons, prerequisite }) => `<article class="recommendation-card" data-code="${course.code}" role="button" tabindex="0" aria-label="View ${course.code} ${escapeHtml(course.title)}">
     <div class="recommendation-top"><div><span>${course.code}</span><h4>${escapeHtml(course.title)}</h4></div><button class="quick-add" data-add-code="${course.code}">+ Add</button></div>
     <div class="tag-row">${reasons.slice(0, 5).map(reason => `<span class="tag ${reason.type}" title="${escapeHtml(reason.detail)}">${escapeHtml(reason.label)}</span>`).join('')}</div>
@@ -1039,10 +1054,23 @@ function feedbackIssueUrl(type, message) {
 }
 
 function bindEvents() {
-  $('#plannerCourseTerm').addEventListener('change', () => { $('#calendarTerm').innerHTML = calendarTermOptions(semesterCode($('#plannerCourseTerm').value)); });
-  $('#calendarTerm').addEventListener('change', event => {
+  $('#plannerCourseTerm').addEventListener('change', () => { renderPlanner(); });
+  $('#calendarTerm').addEventListener('change', async event => {
     const term = $('#plannerCourseTerm').value;
-    plan.termDates = { ...plan.termDates, [term]: event.target.value };
+    const code = event.target.value;
+    const schedule = await loadScheduleForCode(code);
+    if ($('#plannerCourseTerm').value !== term || $('#calendarTerm').value !== code) return;
+    const existing = plan.courses.filter(item => item.term === term);
+    if (!schedule && existing.length) {
+      window.alert('Cannot change this slot while its courses cannot be verified for the selected semester. Move or remove those courses first.');
+      renderPlanner(); return;
+    }
+    const incompatible = schedule && existing.filter(item => !schedule.sections.some(section => section.code === item.code));
+    if (incompatible && incompatible.length) {
+      window.alert(`Cannot change this slot: ${incompatible.map(item => item.code).join(', ')} ${incompatible.length === 1 ? 'is' : 'are'} not listed in that semester. Move or remove those courses first.`);
+      renderPlanner(); return;
+    }
+    plan.termDates = { ...plan.termDates, [term]: code };
     savePlan(); renderPlanner(); loadTermSchedules();
   });
   $('#scheduleSearch').addEventListener('input', () => { scheduleLimit = 30; renderSchedule(); });
@@ -1154,6 +1182,7 @@ if (typeof module !== 'undefined' && module.exports) {
   module.exports = {
     setTestState(nextData, nextPlan) { data = nextData; plan = normalizePlanShape(nextPlan); },
     courseAvailability,
+    availableCoursesForTerm,
     geProgress,
     recommendationData,
     prerequisiteStatus,
