@@ -1,5 +1,6 @@
 let data;
 let scheduleData = null;
+let spring2027Data = null;
 let scheduleLimit = 30;
 let visibleLimit = 30;
 let recommendedDraft = [];
@@ -82,6 +83,35 @@ async function init() {
   renderPlanner();
   renderMajorComparison();
   loadSchedule();
+  loadSpring2027();
+}
+
+async function loadSpring2027() {
+  try {
+    const response = await fetch('data/spring-2027.json');
+    if (!response.ok) throw new Error('Schedule unavailable');
+    const result = await response.json();
+    if (result.termCode !== '202720' || !Array.isArray(result.sections) || result.sections.length !== result.total || result.total < 100) throw new Error('Incomplete schedule');
+    spring2027Data = result;
+    renderPlanner();
+  } catch (_) { spring2027Data = null; }
+}
+
+function spring2027Availability(code, term, schedule = spring2027Data) {
+  if (term !== 'y1-spring') return 'unverified';
+  if (!schedule || schedule.termCode !== '202720') return 'unavailable';
+  return schedule.sections.some(section => section.code === code) ? 'offered' : 'not-offered';
+}
+
+function canPlaceCourse(code, term) {
+  const availability = spring2027Availability(code, term);
+  if (availability === 'unavailable' || availability === 'not-offered') {
+    const message = availability === 'unavailable' ? 'Spring 2027 schedule is unavailable. Try again after reloading the page.' : `${code} is not listed for Spring 2027. Choose another semester or check Banner.`;
+    $('#plannerEntryMessage').textContent = message;
+    window.alert(message);
+    return false;
+  }
+  return true;
 }
 
 async function loadSchedule() {
@@ -662,7 +692,7 @@ function renderPlanner() {
     const coursesHtml = termCourses.map(item => { const prerequisite = prerequisiteStatus(item.course, semester.id); return `<div class="semester-course" draggable="true" data-code="${item.code}">
         <div class="semester-course-top"><div><strong>${item.course.code}</strong><span>${escapeHtml(item.course.title)}</span></div><button class="remove-course" data-action="remove-course" data-code="${item.code}" aria-label="Remove ${item.code}">×</button></div>
         <div class="semester-course-controls"><button class="status-toggle ${item.status}" data-action="toggle-status" data-code="${item.code}">${statusLabel(item.status)}</button><label><span>Move to</span><select data-action="move-term" data-code="${item.code}" aria-label="Move ${item.code} to another semester">${semesterOptions(semester.id)}</select></label></div>
-        ${prerequisite.state === 'missing' ? `<p class="schedule-warning">Check prerequisite timing: ${escapeHtml(prerequisite.missing.join(', '))}</p>` : prerequisite.state === 'review' ? '<p class="schedule-warning">Prerequisite needs manual review.</p>' : ''}
+        ${spring2027Availability(item.code, semester.id) === 'not-offered' ? '<p class="schedule-warning">Not listed in the Spring 2027 schedule; check Banner.</p>' : ''}${prerequisite.state === 'missing' ? `<p class="schedule-warning">Check prerequisite timing: ${escapeHtml(prerequisite.missing.join(', '))}</p>` : prerequisite.state === 'review' ? '<p class="schedule-warning">Prerequisite needs manual review.</p>' : ''}
       </div>`; }).join('');
     const paperSlots = Array.from({ length: Math.max(0, 6 - termCourses.length) }, () => '<div class="paper-slot"><span></span></div>').join('');
     return `<article class="semester-column">
@@ -745,7 +775,9 @@ function addCourseFromInput(codeOverride, termOverride) {
   const course = data.courses.find(item => item.code === normalized) || data.courses.find(item => `${item.code} — ${item.title}`.toLowerCase() === raw.toLowerCase());
   if (!course) { $('#plannerEntryMessage').textContent = 'Choose a course code from the catalog list.'; return; }
   if (plan.courses.some(item => item.code === course.code)) { $('#plannerEntryMessage').textContent = `${course.code} is already in your plan.`; return; }
-  plan.courses.push({ code: course.code, status: codeOverride ? 'planned' : $('#plannerCourseStatus').value, term: normalizeTerm(termOverride || $('#plannerCourseTerm').value) });
+  const term = normalizeTerm(termOverride || $('#plannerCourseTerm').value);
+  if (!canPlaceCourse(course.code, term)) return;
+  plan.courses.push({ code: course.code, status: codeOverride ? 'planned' : $('#plannerCourseStatus').value, term });
   input.value = '';
   $('#plannerEntryMessage').textContent = `${course.code} added.`;
   savePlan();
@@ -764,7 +796,7 @@ function bindPlannerResultEvents() {
   }));
   $$('[data-action="move-term"]').forEach(select => select.addEventListener('change', () => {
     const item = plan.courses.find(course => course.code === select.dataset.code);
-    if (item) { item.term = normalizeTerm(select.value); savePlan(); renderPlanner(); }
+    if (item) { const term = normalizeTerm(select.value); if (canPlaceCourse(item.code, term)) { item.term = term; savePlan(); } renderPlanner(); }
   }));
   $$('.semester-course').forEach(card => card.addEventListener('dragstart', event => {
     event.dataTransfer.setData('text/plain', card.dataset.code);
@@ -776,7 +808,7 @@ function bindPlannerResultEvents() {
     zone.addEventListener('drop', event => {
       event.preventDefault();
       const item = plan.courses.find(course => course.code === event.dataTransfer.getData('text/plain'));
-      if (item) { item.term = normalizeTerm(zone.dataset.term); savePlan(); renderPlanner(); }
+      if (item) { const term = normalizeTerm(zone.dataset.term); if (canPlaceCourse(item.code, term)) { item.term = term; savePlan(); } renderPlanner(); }
     });
   });
   $$('.quick-add').forEach(button => button.addEventListener('click', event => { event.stopPropagation(); addCourseFromInput(button.dataset.addCode); }));
@@ -1038,6 +1070,8 @@ function bindEvents() {
   $('#studyAbroadDialog').addEventListener('click', event => { if (event.target === $('#studyAbroadDialog')) $('#studyAbroadDialog').close(); });
   $('#applyRecommendedPlan').addEventListener('click', () => {
     const additions = recommendedDraft.filter(entry => entry.course && !plan.courses.some(item => item.code === entry.course.code)).map(entry => ({ code: entry.course.code, status: 'planned', term: entry.term }));
+    const invalid = additions.find(item => spring2027Availability(item.code, item.term) === 'not-offered' || spring2027Availability(item.code, item.term) === 'unavailable');
+    if (invalid) { canPlaceCourse(invalid.code, invalid.term); $('#recommendedMessage').textContent = 'Update the recommendation before applying: First Year Spring must use Spring 2027 offerings.'; return; }
     plan.courses.push(...additions);
     savePlan();
     $('#plannerEntryMessage').textContent = `${additions.length} recommended course${additions.length === 1 ? '' : 's'} added to your plan.`;
@@ -1099,6 +1133,7 @@ if (typeof window !== 'undefined' && typeof document !== 'undefined') {
 if (typeof module !== 'undefined' && module.exports) {
   module.exports = {
     setTestState(nextData, nextPlan) { data = nextData; plan = normalizePlanShape(nextPlan); },
+    spring2027Availability,
     geProgress,
     recommendationData,
     prerequisiteStatus,
