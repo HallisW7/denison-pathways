@@ -67,7 +67,7 @@ function semesterOptions(selected) {
 
 function semesterCode(term) { const i = SEMESTERS.findIndex(s => s.id === term); if (i < 0) return ''; const saved = plan.termDates?.[term]; return /^20\d{2}(20|40)$/.test(saved || '') ? saved : `${plan.startYear + Math.floor((i + 1) / 2)}${i % 2 ? '20' : '40'}`; }
 function semesterLabel(term) { const code = semesterCode(term); return code ? `${code.endsWith('20') ? 'Spring' : 'Fall'} ${code.slice(0, 4)}` : term; }
-function calendarTermOptions(selected) { let options = ''; for (let year = 2020; year <= 2040; year++) for (const [suffix, season] of [['20', 'Spring'], ['40', 'Fall']]) { const code = `${year}${suffix}`; options += `<option value="${code}" ${code === selected ? 'selected' : ''}>${season} ${year}</option>`; } return options; }
+function calendarTermOptions(selected) { let options = /^20\d{2}(20|40)$/.test(selected || '') && selected < '202640' ? `<option value="${selected}" selected hidden>${selected.endsWith('20') ? 'Spring' : 'Fall'} ${selected.slice(0, 4)} (previously saved)</option>` : ''; for (let year = 2026; year <= 2040; year++) for (const [suffix, season] of [['20', 'Spring'], ['40', 'Fall']]) { const code = `${year}${suffix}`; if (code < '202640') continue; options += `<option value="${code}" ${code === selected ? 'selected' : ''}>${season} ${year}</option>`; } return options; }
 
 async function init() {
   const response = await fetch('data/denison-2026-2027.json?v=20261020-1');
@@ -1039,7 +1039,7 @@ function feedbackIssueUrl(type, message) {
 }
 
 function bindEvents() {
-  $('#plannerCourseTerm').addEventListener('change', () => { $('#calendarTerm').value = semesterCode($('#plannerCourseTerm').value); });
+  $('#plannerCourseTerm').addEventListener('change', () => { $('#calendarTerm').innerHTML = calendarTermOptions(semesterCode($('#plannerCourseTerm').value)); });
   $('#calendarTerm').addEventListener('change', event => {
     const term = $('#plannerCourseTerm').value;
     plan.termDates = { ...plan.termDates, [term]: event.target.value };
