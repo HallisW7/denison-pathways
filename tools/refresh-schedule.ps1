@@ -1,8 +1,9 @@
+param([string]$TermCode = '')
 $ErrorActionPreference = 'Stop'
 $base = 'https://banner.denison.edu/StudentRegistrationSsb/ssb'
 $session = New-Object Microsoft.PowerShell.Commands.WebRequestSession
 $terms = Invoke-RestMethod -Uri "$base/classSearch/getTerms?offset=1&max=50" -WebSession $session
-$term = $terms | Where-Object { $_.description -match 'Semester' -and $_.description -notmatch 'View Only' } | Select-Object -First 1
+$term = if ($TermCode) { $terms | Where-Object { $_.code -eq $TermCode } | Select-Object -First 1 } else { $terms | Where-Object { $_.description -match 'Semester' -and $_.description -notmatch 'View Only' } | Select-Object -First 1 }
 if (-not $term) { throw 'No current semester was returned; preserving the previous schedule.' }
 Write-Output "Fetching $($term.description) ($($term.code))."
 $null = Invoke-WebRequest -Uri "$base/term/termSelection?mode=search" -WebSession $session
@@ -25,6 +26,10 @@ $uniqueCount = @($sections | ForEach-Object { $_.crn } | Sort-Object -Unique).Co
 if ($sections.Count -ne $total -or $total -lt 100 -or $uniqueCount -ne $total) { throw "Schedule validation failed: $($sections.Count) records, $uniqueCount unique CRNs, expected $total; preserving previous data." }
 $output = [ordered]@{ term = $term.description; termCode = $term.code; retrievedAt = (Get-Date).ToUniversalTime().ToString('o'); source = 'https://banner.denison.edu/StudentRegistrationSsb/ssb/classSearch/classSearch'; total = $total; sections = $sections }
 $json = $output | ConvertTo-Json -Depth 12 -Compress
-$target = Join-Path $PSScriptRoot '../data/schedule.json'
+$target = Join-Path $PSScriptRoot "../data/schedule-$($term.code).json"
 [System.IO.File]::WriteAllText([System.IO.Path]::GetFullPath($target), $json, [System.Text.UTF8Encoding]::new($false))
+if (-not $TermCode) {
+  $currentTarget = Join-Path $PSScriptRoot '../data/schedule.json'
+  [System.IO.File]::WriteAllText([System.IO.Path]::GetFullPath($currentTarget), $json, [System.Text.UTF8Encoding]::new($false))
+}
 Write-Output "Imported $($sections.Count) sections for $($term.description)."

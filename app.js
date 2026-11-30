@@ -1,11 +1,11 @@
 let data;
 let scheduleData = null;
-let spring2027Data = null;
+const schedulesByTerm = new Map();
 let scheduleLimit = 30;
 let visibleLimit = 30;
 let recommendedDraft = [];
 const STORAGE_KEY = 'denisonPathwaysPlanV1';
-let plan = { majors: [], minors: [], courses: [], otherCredits: 0, gpa: '' };
+let plan = { majors: [], minors: [], courses: [], otherCredits: 0, gpa: '', startYear: 2026 };
 const SEMESTERS = [
   { id: 'y1-fall', year: 'First Year', season: 'Fall' },
   { id: 'y1-spring', year: 'First Year', season: 'Spring' },
@@ -48,6 +48,8 @@ function normalizePlanShape(value = {}) {
     majors: [...new Set(Array.isArray(value.majors) ? value.majors.filter(Boolean) : value.major ? [value.major] : [])],
     minors: [...new Set(Array.isArray(value.minors) ? value.minors.filter(Boolean) : value.minor ? [value.minor] : [])],
     courses: Array.isArray(value.courses) ? value.courses : [],
+    startYear: Number.isInteger(Number(value.startYear)) && Number(value.startYear) >= 2000 && Number(value.startYear) <= 2100 ? Number(value.startYear) : 2026,
+    termDates: value.termDates && typeof value.termDates === 'object' ? value.termDates : {},
     otherCredits: Math.max(0, Number(value.otherCredits) || 0),
     gpa: value.gpa === '' || value.gpa == null ? '' : Number(value.gpa)
   };
@@ -60,8 +62,12 @@ function normalizeTerm(term) {
 }
 
 function semesterOptions(selected) {
-  return SEMESTERS.map(semester => `<option value="${semester.id}" ${semester.id === selected ? 'selected' : ''}>${semester.year} · ${semester.season}</option>`).join('');
+  return SEMESTERS.map(semester => `<option value="${semester.id}" ${semester.id === selected ? 'selected' : ''}>${semester.year} · ${semester.season} (${semesterLabel(semester.id)})</option>`).join('');
 }
+
+function semesterCode(term) { const i = SEMESTERS.findIndex(s => s.id === term); if (i < 0) return ''; const saved = plan.termDates?.[term]; return /^20\d{2}(20|40)$/.test(saved || '') ? saved : `${plan.startYear + Math.floor((i + 1) / 2)}${i % 2 ? '20' : '40'}`; }
+function semesterLabel(term) { const code = semesterCode(term); return code ? `${code.endsWith('20') ? 'Spring' : 'Fall'} ${code.slice(0, 4)}` : term; }
+function calendarTermOptions(selected) { let options = ''; for (let year = 2020; year <= 2040; year++) for (const [suffix, season] of [['20', 'Spring'], ['40', 'Fall']]) { const code = `${year}${suffix}`; options += `<option value="${code}" ${code === selected ? 'selected' : ''}>${season} ${year}</option>`; } return options; }
 
 async function init() {
   const response = await fetch('data/denison-2026-2027.json?v=20261020-1');
@@ -83,30 +89,32 @@ async function init() {
   renderPlanner();
   renderMajorComparison();
   loadSchedule();
-  loadSpring2027();
+  loadTermSchedules();
 }
 
-async function loadSpring2027() {
-  try {
-    const response = await fetch('data/spring-2027.json');
-    if (!response.ok) throw new Error('Schedule unavailable');
-    const result = await response.json();
-    if (result.termCode !== '202720' || !Array.isArray(result.sections) || result.sections.length !== result.total || result.total < 100) throw new Error('Incomplete schedule');
-    spring2027Data = result;
-    renderPlanner();
-  } catch (_) { spring2027Data = null; }
+async function loadTermSchedules() {
+  await Promise.all(SEMESTERS.map(async semester => {
+    const code = semesterCode(semester.id);
+    if (schedulesByTerm.has(code)) return;
+    try {
+      const response = await fetch(`data/schedule-${code}.json`, { cache: 'no-cache' });
+      if (!response.ok) return;
+      const result = await response.json();
+      if (result.termCode === code && Array.isArray(result.sections) && result.sections.length === result.total && result.total >= 100) schedulesByTerm.set(code, result);
+    } catch (_) { /* Term is not available yet. */ }
+  }));
+  renderPlanner();
 }
 
-function spring2027Availability(code, term, schedule = spring2027Data) {
-  if (term !== 'y1-spring') return 'unverified';
-  if (!schedule || schedule.termCode !== '202720') return 'unavailable';
+function courseAvailability(code, term, schedule = schedulesByTerm.get(semesterCode(term))) {
+  if (!schedule || schedule.termCode !== semesterCode(term)) return 'unavailable';
   return schedule.sections.some(section => section.code === code) ? 'offered' : 'not-offered';
 }
 
 function canPlaceCourse(code, term) {
-  const availability = spring2027Availability(code, term);
+  const availability = courseAvailability(code, term);
   if (availability === 'unavailable' || availability === 'not-offered') {
-    const message = availability === 'unavailable' ? 'Spring 2027 schedule is unavailable. Try again after reloading the page.' : `${code} is not listed for Spring 2027. Choose another semester or check Banner.`;
+    const message = availability === 'unavailable' ? `The ${semesterLabel(term)} schedule is not available yet, so this course cannot be verified. Check Banner or choose a semester with a published schedule.` : `${code} is not listed for ${semesterLabel(term)}. Choose another semester or check Banner.`;
     $('#plannerEntryMessage').textContent = message;
     window.alert(message);
     return false;
@@ -677,6 +685,11 @@ function renderMajorComparison() {
 }
 
 function renderPlanner() {
+  const entryTerm = $('#plannerCourseTerm').value;
+  $('#plannerCourseTerm').innerHTML = semesterOptions(entryTerm);
+  $('#calendarTerm').innerHTML = calendarTermOptions(semesterCode($('#plannerCourseTerm').value));
+  const electiveTerm = $('#electiveTerm').value;
+  $('#electiveTerm').innerHTML = semesterOptions(electiveTerm);
   const majors = selectedMajors();
   const minors = selectedMinors();
   $('#plannerMajor').value = '';
@@ -692,18 +705,19 @@ function renderPlanner() {
     const coursesHtml = termCourses.map(item => { const prerequisite = prerequisiteStatus(item.course, semester.id); return `<div class="semester-course" draggable="true" data-code="${item.code}">
         <div class="semester-course-top"><div><strong>${item.course.code}</strong><span>${escapeHtml(item.course.title)}</span></div><button class="remove-course" data-action="remove-course" data-code="${item.code}" aria-label="Remove ${item.code}">×</button></div>
         <div class="semester-course-controls"><button class="status-toggle ${item.status}" data-action="toggle-status" data-code="${item.code}">${statusLabel(item.status)}</button><label><span>Move to</span><select data-action="move-term" data-code="${item.code}" aria-label="Move ${item.code} to another semester">${semesterOptions(semester.id)}</select></label></div>
-        ${spring2027Availability(item.code, semester.id) === 'not-offered' ? '<p class="schedule-warning">Not listed in the Spring 2027 schedule; check Banner.</p>' : ''}${prerequisite.state === 'missing' ? `<p class="schedule-warning">Check prerequisite timing: ${escapeHtml(prerequisite.missing.join(', '))}</p>` : prerequisite.state === 'review' ? '<p class="schedule-warning">Prerequisite needs manual review.</p>' : ''}
+        ${courseAvailability(item.code, semester.id) === 'not-offered' ? `<p class="schedule-warning">Not listed in ${semesterLabel(semester.id)}; check Banner.</p>` : courseAvailability(item.code, semester.id) === 'unavailable' ? '<p class="schedule-warning">Semester schedule not available for verification.</p>' : ''}${prerequisite.state === 'missing' ? `<p class="schedule-warning">Check prerequisite timing: ${escapeHtml(prerequisite.missing.join(', '))}</p>` : prerequisite.state === 'review' ? '<p class="schedule-warning">Prerequisite needs manual review.</p>' : ''}
       </div>`; }).join('');
     const paperSlots = Array.from({ length: Math.max(0, 6 - termCourses.length) }, () => '<div class="paper-slot"><span></span></div>').join('');
     return `<article class="semester-column">
-      <header><h4>${semester.season}</h4><b>${termCourses.length} ${termCourses.length === 1 ? 'class' : 'classes'}${credits ? ` · ${credits} credits` : ''}</b></header>
+      <header><h4>${semesterLabel(semester.id)}</h4><b>${termCourses.length} ${termCourses.length === 1 ? 'class' : 'classes'}${credits ? ` · ${credits} credits` : ''}</b></header>
       <div class="semester-dropzone ${termCourses.length ? '' : 'empty'}" data-term="${semester.id}">${coursesHtml || '<p>Drop or add classes here</p>'}${paperSlots}</div>
     </article>`;
   };
   const years = [...new Set(SEMESTERS.map(semester => semester.year))];
   $('#selectedCourses').innerHTML = `<div class="semester-table-head"><span>Academic year</span><b>Fall</b><b>Spring</b></div>${years.map(year => {
     const terms = SEMESTERS.filter(semester => semester.year === year);
-    return `<div class="semester-table-row"><div class="semester-year"><span>${year}</span><small>Plan up to six classes per term</small></div>${terms.map(semesterCell).join('')}</div>`;
+    const fallYear = plan.startYear + Math.floor(SEMESTERS.indexOf(terms[0]) / 2);
+    return `<div class="semester-table-row"><div class="semester-year"><span>${fallYear}–${fallYear + 1}</span><small>Plan up to six classes per term</small></div>${terms.map(semesterCell).join('')}</div>`;
   }).join('')}`;
 
   const progress = geProgress();
@@ -1025,6 +1039,12 @@ function feedbackIssueUrl(type, message) {
 }
 
 function bindEvents() {
+  $('#plannerCourseTerm').addEventListener('change', () => { $('#calendarTerm').value = semesterCode($('#plannerCourseTerm').value); });
+  $('#calendarTerm').addEventListener('change', event => {
+    const term = $('#plannerCourseTerm').value;
+    plan.termDates = { ...plan.termDates, [term]: event.target.value };
+    savePlan(); renderPlanner(); loadTermSchedules();
+  });
   $('#scheduleSearch').addEventListener('input', () => { scheduleLimit = 30; renderSchedule(); });
   $('#scheduleMore').addEventListener('click', () => { scheduleLimit += 30; renderSchedule(); });
   $$('.tab').forEach(tab => tab.addEventListener('click', () => {
@@ -1070,8 +1090,8 @@ function bindEvents() {
   $('#studyAbroadDialog').addEventListener('click', event => { if (event.target === $('#studyAbroadDialog')) $('#studyAbroadDialog').close(); });
   $('#applyRecommendedPlan').addEventListener('click', () => {
     const additions = recommendedDraft.filter(entry => entry.course && !plan.courses.some(item => item.code === entry.course.code)).map(entry => ({ code: entry.course.code, status: 'planned', term: entry.term }));
-    const invalid = additions.find(item => spring2027Availability(item.code, item.term) === 'not-offered' || spring2027Availability(item.code, item.term) === 'unavailable');
-    if (invalid) { canPlaceCourse(invalid.code, invalid.term); $('#recommendedMessage').textContent = 'Update the recommendation before applying: First Year Spring must use Spring 2027 offerings.'; return; }
+    const invalid = additions.find(item => courseAvailability(item.code, item.term) !== 'offered');
+    if (invalid) { canPlaceCourse(invalid.code, invalid.term); $('#recommendedMessage').textContent = 'This draft contains courses whose semester offerings are not verified. Add verified courses individually in My plan.'; return; }
     plan.courses.push(...additions);
     savePlan();
     $('#plannerEntryMessage').textContent = `${additions.length} recommended course${additions.length === 1 ? '' : 's'} added to your plan.`;
@@ -1110,7 +1130,7 @@ function bindEvents() {
   $('#addPlannerCourse').addEventListener('click', () => addCourseFromInput());
   $('#printPlan').addEventListener('click', () => window.print());
   $('#plannerCourseInput').addEventListener('keydown', event => { if (event.key === 'Enter') { event.preventDefault(); addCourseFromInput(); } });
-  $('#resetPlan').addEventListener('click', () => { plan = { majors: [], minors: [], courses: [], otherCredits: 0, gpa: '' }; savePlan(); $('#plannerEntryMessage').textContent = 'Plan cleared.'; renderPlanner(); });
+  $('#resetPlan').addEventListener('click', () => { plan = { majors: [], minors: [], courses: [], otherCredits: 0, gpa: '', startYear: 2026 }; savePlan(); $('#plannerEntryMessage').textContent = 'Plan cleared.'; renderPlanner(); loadTermSchedules(); });
   $('#feedbackForm').addEventListener('submit', event => {
     event.preventDefault();
     const message = $('#feedbackMessage').value.trim();
@@ -1133,7 +1153,7 @@ if (typeof window !== 'undefined' && typeof document !== 'undefined') {
 if (typeof module !== 'undefined' && module.exports) {
   module.exports = {
     setTestState(nextData, nextPlan) { data = nextData; plan = normalizePlanShape(nextPlan); },
-    spring2027Availability,
+    courseAvailability,
     geProgress,
     recommendationData,
     prerequisiteStatus,
