@@ -75,7 +75,7 @@ function academicYearForTerms(fallCode, springCode) {
 function calendarTermOptions(selected) { let options = /^20\d{2}(20|40)$/.test(selected || '') && selected < '202020' ? `<option value="${selected}" selected hidden>${selected.endsWith('20') ? 'Spring' : 'Fall'} ${selected.slice(0, 4)} (previously saved)</option>` : ''; for (let year = 2020; year <= 2040; year++) for (const [suffix, season] of [['20', 'Spring'], ['40', 'Fall']]) { const code = `${year}${suffix}`; options += `<option value="${code}" ${code === selected ? 'selected' : ''}>${season} ${year}</option>`; } return options; }
 
 async function init() {
-  const response = await fetch('data/denison-2026-2027.json?v=20261020-1');
+  const response = await fetch('data/denison-2026-2027.json?v=20261130-cinema');
   data = await response.json();
   loadPlan();
   $('#courseCount').textContent = data.stats.courses.toLocaleString();
