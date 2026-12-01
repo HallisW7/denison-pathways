@@ -53,6 +53,7 @@ function normalizePlanShape(value = {}) {
     courses: Array.isArray(value.courses) ? value.courses : [],
     startYear: Number.isInteger(Number(value.startYear)) && Number(value.startYear) >= 2000 && Number(value.startYear) <= 2100 ? Number(value.startYear) : 2026,
     termDates: value.termDates && typeof value.termDates === 'object' ? value.termDates : {},
+    removalNotices: Array.isArray(value.removalNotices) ? value.removalNotices : [],
     otherCredits: Math.max(0, Number(value.otherCredits) || 0),
     gpa: value.gpa === '' || value.gpa == null ? '' : Number(value.gpa)
   };
@@ -128,7 +129,23 @@ async function loadTermSchedules() {
     const code = semesterCode(semester.id);
     await loadScheduleForCode(code);
   }));
+  reconcileTentativeCourses();
   renderPlanner();
+}
+
+function reconcileTentativeCourses() {
+  const removed = [];
+  let changed = false;
+  plan.courses = plan.courses.filter(item => {
+    if (item.status !== 'planned' || !item.tentativeTermCode || item.tentativeTermCode !== semesterCode(item.term)) return true;
+    const schedule = schedulesByTerm.get(item.tentativeTermCode);
+    if (!schedule) return true;
+    if (schedule.sections.some(section => section.code === item.code)) { delete item.tentativeTermCode; changed = true; return true; }
+    removed.push({ code: item.code, semester: semesterLabel(item.term) });
+    return false;
+  });
+  if (removed.length) plan.removalNotices = [...(plan.removalNotices || []), ...removed];
+  if (removed.length || changed) savePlan();
 }
 
 // Banner can contain special-topic or newer courses absent from the catalog.
@@ -164,6 +181,7 @@ function courseAvailability(code, term, schedule = schedulesByTerm.get(semesterC
 
 function canPlaceCourse(code, term) {
   const availability = courseAvailability(code, term);
+  if (availability === 'unavailable' && isTentativeCourse(code, term)) return true;
   if (availability === 'unavailable' || availability === 'not-offered') {
     const message = availability === 'unavailable' ? `The ${semesterLabel(term)} schedule is not available yet, so this course cannot be verified. Check Banner or choose a semester with a published schedule.` : `${code} is not listed for ${semesterLabel(term)}. Choose another semester or check Banner.`;
     $('#plannerEntryMessage').textContent = message;
@@ -171,6 +189,10 @@ function canPlaceCourse(code, term) {
     return false;
   }
   return true;
+}
+
+function isTentativeCourse(code, term) {
+  return Boolean(scheduleData && semesterCode(term) > scheduleData.termCode && scheduleData.sections.some(section => section.code === code));
 }
 
 async function loadSchedule() {
@@ -182,6 +204,7 @@ async function loadSchedule() {
     $('#scheduleTitle').textContent = scheduleData.term;
     $('#scheduleUpdated').textContent = `Updated ${new Date(scheduleData.retrievedAt).toLocaleDateString()}`;
     renderSchedule();
+    renderPlanner();
   } catch (_) {
     $('#scheduleCount').textContent = 'Schedule data is unavailable. Please use Denison’s class search.';
     $('#scheduleMore').hidden = true;
@@ -232,7 +255,11 @@ function fillFilters() {
 }
 
 function availableCoursesForTerm(term, courses = data.courses, schedule = schedulesByTerm.get(semesterCode(term))) {
-  if (!schedule || schedule.termCode !== semesterCode(term)) return [];
+  if (!schedule || schedule.termCode !== semesterCode(term)) {
+    if (!scheduleData || semesterCode(term) <= scheduleData.termCode) return [];
+    const current = new Set(scheduleData.sections.map(section => section.code));
+    return courses.filter(course => current.has(course.code));
+  }
   const offered = new Set(schedule.sections.map(section => section.code));
   return courses.filter(course => offered.has(course.code));
 }
@@ -793,13 +820,17 @@ function renderMajorComparison() {
 }
 
 function renderPlanner() {
+  const notices = plan.removalNotices || [];
+  $('#scheduleRemovalNotices').innerHTML = notices.length ? `<strong>Courses removed after the semester schedule was published</strong><p>${notices.map(item => `${escapeHtml(item.code)} · ${escapeHtml(item.semester)}`).join('<br>')}</p><p>These tentative courses were not listed in the published schedule. Check Banner and choose alternatives.</p><button type="button" id="dismissScheduleNotices">Dismiss</button>` : '';
+  $('#scheduleRemovalNotices').hidden = !notices.length;
+  document.getElementById('dismissScheduleNotices')?.addEventListener('click', () => { plan.removalNotices = []; savePlan(); renderPlanner(); });
   const entryTerm = $('#plannerCourseTerm').value;
   $('#plannerCourseTerm').innerHTML = semesterOptions(entryTerm);
   $('#calendarTerm').innerHTML = calendarTermOptions(semesterCode($('#plannerCourseTerm').value));
   const selectedTerm = $('#plannerCourseTerm').value;
   const availableCourses = availableCoursesForTerm(selectedTerm);
   $('#courseOptions').innerHTML = availableCourses.map(course => `<option value="${course.code}">${escapeHtml(course.title)}</option>`).join('');
-  $('#plannerCourseInput').placeholder = schedulesByTerm.has(semesterCode(selectedTerm)) ? `Search ${semesterLabel(selectedTerm)} courses` : `Schedule unavailable for ${semesterLabel(selectedTerm)}`;
+  $('#plannerCourseInput').placeholder = schedulesByTerm.has(semesterCode(selectedTerm)) ? `Search ${semesterLabel(selectedTerm)} courses` : availableCourses.length ? 'Search current offerings for a tentative plan' : `Schedule unavailable for ${semesterLabel(selectedTerm)}`;
   const electiveTerm = $('#electiveTerm').value;
   $('#electiveTerm').innerHTML = semesterOptions(electiveTerm);
   const majors = selectedMajors();
@@ -906,9 +937,11 @@ function addCourseFromInput(codeOverride, termOverride) {
   if (plan.courses.some(item => item.code === course.code)) { $('#plannerEntryMessage').textContent = `${course.code} is already in your plan.`; return; }
   const term = normalizeTerm(termOverride || $('#plannerCourseTerm').value);
   if (!canPlaceCourse(course.code, term)) return;
-  plan.courses.push({ code: course.code, status: codeOverride ? 'planned' : $('#plannerCourseStatus').value, term });
+  const status = codeOverride ? 'planned' : $('#plannerCourseStatus').value;
+  if (courseAvailability(course.code, term) === 'unavailable' && status !== 'planned') { $('#plannerEntryMessage').textContent = 'Future offerings can only be added as planned.'; return; }
+  plan.courses.push({ code: course.code, status, term, ...(courseAvailability(course.code, term) === 'unavailable' ? { tentativeTermCode: semesterCode(term) } : {}) });
   input.value = '';
-  $('#plannerEntryMessage').textContent = `${course.code} added.`;
+  $('#plannerEntryMessage').textContent = `${course.code} added.${courseAvailability(course.code, term) === 'unavailable' ? ' This future offering is tentative until the schedule is published.' : ''}`;
   savePlan();
   renderPlanner();
 }
@@ -931,7 +964,7 @@ function bindPlannerResultEvents() {
   }));
   $$('[data-action="move-term"]').forEach(select => select.addEventListener('change', () => {
     const item = plan.courses.find(course => course.code === select.dataset.code);
-    if (item) { const term = normalizeTerm(select.value); if (canPlaceCourse(item.code, term)) { item.term = term; savePlan(); } renderPlanner(); }
+    if (item) { const term = normalizeTerm(select.value); if (canPlaceCourse(item.code, term)) { if (courseAvailability(item.code, term) === 'unavailable' && item.status !== 'planned') { $('#plannerEntryMessage').textContent = 'Only planned courses can be moved to an unpublished semester.'; } else { item.term = term; if (courseAvailability(item.code, term) === 'unavailable') item.tentativeTermCode = semesterCode(term); else delete item.tentativeTermCode; savePlan(); } } renderPlanner(); }
   }));
   $$('.semester-course').forEach(card => card.addEventListener('dragstart', event => {
     event.dataTransfer.setData('text/plain', card.dataset.code);
@@ -943,7 +976,7 @@ function bindPlannerResultEvents() {
     zone.addEventListener('drop', event => {
       event.preventDefault();
       const item = plan.courses.find(course => course.code === event.dataTransfer.getData('text/plain'));
-      if (item) { const term = normalizeTerm(zone.dataset.term); if (canPlaceCourse(item.code, term)) { item.term = term; savePlan(); } renderPlanner(); }
+      if (item) { const term = normalizeTerm(zone.dataset.term); if (canPlaceCourse(item.code, term)) { if (courseAvailability(item.code, term) === 'unavailable' && item.status !== 'planned') { $('#plannerEntryMessage').textContent = 'Only planned courses can be moved to an unpublished semester.'; } else { item.term = term; if (courseAvailability(item.code, term) === 'unavailable') item.tentativeTermCode = semesterCode(term); else delete item.tentativeTermCode; savePlan(); } } renderPlanner(); }
     });
   });
   $$('.quick-add').forEach(button => button.addEventListener('click', event => { event.stopPropagation(); addCourseFromInput(button.dataset.addCode); }));
