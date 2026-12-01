@@ -265,7 +265,18 @@ function divisionAssignment(courses) {
 }
 
 function geProgressFor(records) {
-  const courses = records.map(item => item.course);
+  const courses = records.map(item => {
+    const course = item.course;
+    const schedule = item.term && schedulesByTerm.get(semesterCode(item.term));
+    const sections = schedule?.sections.filter(section => section.code === course.code) || [];
+    // Plans currently save course codes, not section numbers. Count a lab
+    // only when every offered section meets the schedule rule.
+    if (!sections.length || !sections.every(section => possibleLabCourse(course, { sections: [section] }))) return course;
+    const ge = [...course.ge];
+    if (!ge.some(tag => tag.id === 'SCI')) ge.push({ id: 'SCI', label: 'Science', confidence: 'explicit', evidence: 'Semester schedule' });
+    if (!ge.some(tag => tag.id === 'LAB')) ge.push({ id: 'LAB', label: 'Science laboratory', confidence: 'explicit', evidence: 'Semester schedule meeting rule' });
+    return { ...course, ge };
+  });
   const assignment = divisionAssignment(courses);
   return [...data.generalEducation.summary, ...data.generalEducation.overlays].map(requirement => {
     let matched;
@@ -1022,7 +1033,7 @@ function renderCourses() {
   const labNote = labFilter ? '<p>For a selected semester, possible labs have Science Divisional GE and at least two distinct meeting times, without a Non-lab Science GE designation. Catalog-confirmed labs are explicitly identified in the catalog. Check your section in Banner.</p>' : schedule ? '<p>Semester GE filters use Banner section attributes. A designation may apply to only some sections; check Banner before registering.</p>' : '';
   $('#courseResults').innerHTML = labNote + (courses.slice(0, visibleLimit).map(course => `<article class="course-card" data-code="${course.code}" role="button" tabindex="0" aria-label="View ${course.code} ${escapeHtml(course.title)}">
     <div class="course-code">${course.code}</div><div><h3>${escapeHtml(course.title)}</h3><p>${escapeHtml(course.description.slice(0, 180))}${course.description.length > 180 ? '…' : ''}</p>
-    <div class="tag-row">${labFilter && course.ge.some(tag => tag.id === 'LAB' && tag.confidence === 'explicit') ? '<span class="tag explicit">Lab GE confirmed in catalog · check section</span>' : labFilter && possibleLabCourse(course, schedule) ? '<span class="tag inferred">Possible science lab — confirm section</span>' : ''}${schedule ? bannerCourseAttributes(course, schedule).filter(attribute => Object.values(BANNER_GE).includes(attribute) || attribute === 'Non-lab Science GE').map(attribute => `<span class="tag explicit">${escapeHtml(attribute)} · some sections</span>`).join('') : course.ge.slice(0, 5).map(tag => `<span class="tag ${tag.confidence}">${escapeHtml(tag.label)}</span>`).join('')}${course.programReferences.length ? `<span class="tag">${course.programReferences.length} program ${course.programReferences.length === 1 ? 'match' : 'matches'}</span>` : ''}</div></div>
+    <div class="tag-row">${labFilter && course.ge.some(tag => tag.id === 'LAB' && tag.confidence === 'explicit') ? '<span class="tag explicit">Lab GE confirmed in catalog · check section</span>' : labFilter && possibleLabCourse(course, schedule) ? (schedule ? '<span class="tag inferred">Science lab · check section</span>' : '<span class="tag inferred">Possible science lab · select a semester</span>') : ''}${schedule ? bannerCourseAttributes(course, schedule).filter(attribute => Object.values(BANNER_GE).includes(attribute) || attribute === 'Non-lab Science GE').map(attribute => `<span class="tag explicit">${escapeHtml(attribute)} · some sections</span>`).join('') : course.ge.slice(0, 5).map(tag => `<span class="tag ${tag.confidence}">${escapeHtml(tag.label)}</span>`).join('')}${course.programReferences.length ? `<span class="tag">${course.programReferences.length} program ${course.programReferences.length === 1 ? 'match' : 'matches'}</span>` : ''}</div></div>
     <span class="credits">${escapeHtml(course.credits)}</span></article>`).join('') || ($('#courseSemester').value && !schedulesByTerm.has($('#courseSemester').value) ? '<p>The selected semester schedule is loading or unavailable.</p>' : '<p>No courses match those filters.</p>'));
   $('#showMore').hidden = courses.length <= visibleLimit;
   $$('.course-card').forEach(card => {
