@@ -343,6 +343,17 @@ function geProgress() {
   });
 }
 
+function repeatedDivisionSubjects(records, requirement) {
+  if (!['FA', 'SCI', 'SS', 'HU', 'I'].includes(requirement.id) || requirement.countMet >= requirement.count) return [];
+  const groups = new Map();
+  for (const { course } of records) {
+    if (!course.ge.some(tag => tag.id === requirement.id && tag.confidence !== 'conditional')) continue;
+    if (!groups.has(course.subject)) groups.set(course.subject, []);
+    groups.get(course.subject).push(course.code);
+  }
+  return [...groups.values()].filter(codes => codes.length > 1);
+}
+
 function selectedMajors() {
   return plan.majors.map(id => {
     const program = data.programs.find(item => item.slug === id.split('::')[0]);
@@ -872,7 +883,7 @@ function renderPlanner() {
   $('#coverageSummary').textContent = `${met} completed · ${plannedMet} in plan of ${total}`;
   $('#progressCards').innerHTML = progress.map(requirement => `<button type="button" class="progress-card ${requirement.complete ? 'complete' : requirement.planComplete ? 'planned-complete' : ''}" data-ge-id="${requirement.needsLab ? 'LAB' : requirement.id}" aria-label="Show classes that fulfill ${escapeHtml(requirement.label)}">
     <div class="progress-icon">${requirement.complete ? '✓' : `${requirement.countMet}/${requirement.count}`}</div>
-    <div><strong>${escapeHtml(requirement.label)}</strong><small>${requirement.complete ? 'Completed' : requirement.planComplete ? `Covered in plan · ${requirement.completedCount} completed` : requirement.needsLab ? `Lab science still needed · ${requirement.completedCount} completed` : `${requirement.count - requirement.countMet} not yet planned · ${requirement.completedCount} completed`}${requirement.matched.length ? ` · ${requirement.matched.map(course => course.code).join(', ')}` : ''}</small><span class="progress-action">See matching classes →</span></div>
+    <div><strong>${escapeHtml(requirement.label)}</strong><small>${requirement.complete ? 'Completed' : requirement.planComplete ? `Covered in plan · ${requirement.completedCount} completed` : requirement.needsLab ? `Lab science still needed · ${requirement.completedCount} completed` : `${requirement.count - requirement.countMet} not yet planned · ${requirement.completedCount} completed`}${requirement.matched.length ? ` · ${requirement.matched.map(course => course.code).join(', ')}` : ''}</small>${repeatedDivisionSubjects(selected, requirement).map(codes => `<small>${escapeHtml(codes.join(' and '))} share a subject. Only one course per department can count toward divisional requirements.</small>`).join('')}<span class="progress-action">See matching classes →</span></div>
   </button>`).join('');
 
   const graduationRules = data.graduation.requirements;
