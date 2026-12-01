@@ -4,6 +4,7 @@ const schedulesByTerm = new Map();
 let scheduleLimit = 30;
 let visibleLimit = 30;
 let recommendedDraft = [];
+let recommendationCleared = false;
 const STORAGE_KEY = 'denisonPathwaysPlanV1';
 let plan = { majors: [], minors: [], courses: [], otherCredits: 0, gpa: '', startYear: 2026 };
 const SEMESTERS = [
@@ -674,10 +675,12 @@ function openStudyAbroadPlanner(term) {
 function renderRecommendedPlan(force = false) {
   const programs = [...selectedMajors().map(({ program, track }) => track.label === 'Major' ? program.name : `${program.name} — ${track.label}`), ...selectedMinors().map(program => `${program.name} minor`)];
   $('#recommendedPrograms').textContent = programs.join(' · ') || 'Choose a major or minor in My plan first.';
-  if (force || !recommendedDraft.length) recommendedDraft = buildRecommendedPlan($('#recommendedLoad').value, { studyAbroadTerm: $('#studyAbroadTerm').value });
+  if (force) recommendationCleared = false;
+  if (recommendationCleared) recommendedDraft = selectedCourseRecords().map(item => ({ id: `existing-${item.code}`, course: item.course, term: normalizeTerm(item.term), type: 'existing', flexible: false, reason: item.status === 'completed' ? 'Completed' : item.status === 'current' ? 'In progress' : 'Already in My plan', alternatives: [] }));
+  if (force || (!recommendedDraft.length && !recommendationCleared)) recommendedDraft = buildRecommendedPlan($('#recommendedLoad').value, { studyAbroadTerm: $('#studyAbroadTerm').value });
   if (!recommendedDraft.length) {
-    $('#recommendedPlan').innerHTML = '<div class="empty-plan"><strong>No program selected yet.</strong><span>Add at least one major or minor under My plan, then build a recommendation.</span></div>';
-    $('#recommendedMessage').textContent = '';
+    $('#recommendedPlan').innerHTML = recommendationCleared ? '<div class="empty-plan"><strong>Suggested classes cleared.</strong><span>Build a recommended plan to see new suggestions. Your saved My plan classes are unchanged.</span></div>' : '<div class="empty-plan"><strong>No program selected yet.</strong><span>Add at least one major or minor under My plan, then build a recommendation.</span></div>';
+    $('#recommendedMessage').textContent = recommendationCleared ? 'Recommendation reset. Your saved My plan classes are unchanged.' : '';
     $('#applyRecommendedPlan').hidden = true;
     return;
   }
@@ -686,7 +689,8 @@ function renderRecommendedPlan(force = false) {
   const overfilledSavedTerms = SEMESTERS.filter(semester => recommendedDraft.filter(entry => entry.term === semester.id && entry.type === 'existing').length > requestedLoad);
   const savedCourseNote = overfilledSavedTerms.length ? ` · ${overfilledSavedTerms.map(semester => `${semester.year} ${semester.season}`).join(' and ')} exceeds ${requestedLoad} because all saved My Plan courses are preserved` : '';
   $('#recommendedMessage').textContent = `${recommendedDraft.length} courses across eight semesters · ${flexibleCount} flexible choices highlighted${recommendedDraft.omittedProgramCount ? ` · ${recommendedDraft.omittedProgramCount} additional program options do not fit this course load` : ''}${savedCourseNote}`;
-  $('#applyRecommendedPlan').hidden = false;
+  if (recommendationCleared) $('#recommendedMessage').textContent = 'Suggested classes cleared. Your saved My plan classes remain below.';
+  $('#applyRecommendedPlan').hidden = recommendationCleared;
   $('#recommendedPlan').innerHTML = SEMESTERS.map(semester => {
     const semesterEntries = recommendedDraft.filter(entry => entry.term === semester.id);
     const isStudyAbroad = semester.id === $('#studyAbroadTerm').value;
@@ -1195,9 +1199,9 @@ function bindEvents() {
   $('#resetRecommendedPlan').addEventListener('click', () => {
     $('#recommendedLoad').value = '4';
     $('#studyAbroadTerm').value = '';
-    recommendedDraft = [];
-    renderRecommendedPlan(true);
-    if (recommendedDraft.length) $('#recommendedMessage').textContent += ' · reset to the default four-course plan and original flexible choices';
+    recommendedDraft = recommendedDraft.filter(entry => entry.type === 'existing');
+    recommendationCleared = true;
+    renderRecommendedPlan();
   });
   $('#recommendedLoad').addEventListener('change', () => renderRecommendedPlan(true));
   $('#studyAbroadTerm').addEventListener('change', () => renderRecommendedPlan(true));
