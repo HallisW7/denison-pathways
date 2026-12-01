@@ -1,0 +1,22 @@
+name: Check Denison catalog
+on:
+  workflow_dispatch:
+  push:
+    branches: [main]
+    paths:
+      - '.github/workflows/check-catalog.yml'
+      - 'tools/check-catalog.ps1'
+      - 'data/catalog-baseline.json'
+  schedule:
+    - cron: '37 11 1,15 * *'
+permissions:
+  contents: read
+jobs:
+  catalog-check:
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@v4
+      - name: Compare official program requirements
+        shell: pwsh
+        run: ./tools/check-catalog.ps1
