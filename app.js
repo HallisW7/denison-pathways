@@ -114,7 +114,7 @@ async function loadScheduleIndex() {
     const terms = await response.json();
     if (!Array.isArray(terms) || !terms.every(item => /^20\d{2}(20|40)$/.test(item.code))) throw new Error('Invalid schedule index');
     $('#courseSemester').innerHTML = '<option value="">All catalog courses</option>' + terms.map(item => `<option value="${escapeHtml(item.code)}">${escapeHtml(item.label)}</option>`).join('');
-    $('#courseSemesterStatus').textContent = 'Semester results include courses found in the current catalog. Check Banner for section-specific attributes.';
+    $('#courseSemesterStatus').textContent = 'Semester results include catalog and schedule-only courses. Check Banner for section-specific attributes.';
     if ($('#geFilter').value === 'LAB' && !$('#courseSemester').value) loadLabScheduleCandidates();
   } catch (_) { $('#courseSemesterStatus').textContent = 'Semester list unavailable. Please try again later.'; }
 }
@@ -131,13 +131,28 @@ async function loadTermSchedules() {
   renderPlanner();
 }
 
+// Banner can contain special-topic or newer courses absent from the catalog.
+// Preserve unknown details instead of inventing credits or requirements.
+function addScheduleOnlyCourses(schedule) {
+  const known = new Set(data.courses.map(course => course.code));
+  for (const section of schedule.sections) {
+    if (known.has(section.code)) continue;
+    const match = /^([A-Z]{2,6})\s+(\d{3}[A-Z]?)$/.exec(section.code);
+    if (!match) continue;
+    const [, subject, number] = match;
+    const subjectName = data.courses.find(course => course.subject === subject)?.subjectName || subject;
+    data.courses.push({ code: section.code, subject, number, title: section.title, credits: 'Credits not available', subjectName, description: 'Listed in the semester schedule. Course description, credits, prerequisites and program requirements have not been verified; check Banner.', details: '', prerequisites: '', corequisites: '', crosslistings: [], ge: [], programReferences: [], sourceUrl: 'https://banner.denison.edu/StudentRegistrationSsb/ssb/classSearch/classSearch', scheduleOnly: true });
+    known.add(section.code);
+  }
+}
+
 async function loadScheduleForCode(code) {
   if (schedulesByTerm.has(code)) return schedulesByTerm.get(code);
   try {
     const response = await fetch(`data/schedule-${code}.json`, { cache: 'no-cache' });
     if (!response.ok) return null;
     const result = await response.json();
-    if (result.termCode === code && Array.isArray(result.sections) && result.sections.length === result.total && result.total >= 100) { schedulesByTerm.set(code, result); return result; }
+    if (result.termCode === code && Array.isArray(result.sections) && result.sections.length === result.total && result.total >= 100) { schedulesByTerm.set(code, result); addScheduleOnlyCourses(result); return result; }
   } catch (_) { /* Term is not available yet. */ }
   return null;
 }
@@ -163,6 +178,7 @@ async function loadSchedule() {
     const response = await fetch('data/schedule.json', { cache: 'no-cache' });
     if (!response.ok) throw new Error('Schedule unavailable');
     scheduleData = await response.json();
+    if (Array.isArray(scheduleData.sections) && scheduleData.sections.length === scheduleData.total && scheduleData.total >= 100) addScheduleOnlyCourses(scheduleData);
     $('#scheduleTitle').textContent = scheduleData.term;
     $('#scheduleUpdated').textContent = `Updated ${new Date(scheduleData.retrievedAt).toLocaleDateString()}`;
     renderSchedule();
@@ -1022,7 +1038,7 @@ function openCourse(code) {
   ${course.details ? `<p class="dialog-copy"><strong>Catalog details</strong><br>${escapeHtml(course.details).replace(/\n/g, '<br>')}</p>` : ''}
   <h3>What it may fulfill</h3><div class="fulfillment-list">${course.ge.length ? course.ge.map(tag => `<div class="fulfillment"><strong>${escapeHtml(tag.label)}</strong><small>${escapeHtml(tag.evidence)} · ${tag.confidence}</small></div>`).join('') : '<p>No GE mapping was found in the catalog text.</p>'}</div>
   <h3>Referenced by program requirements</h3>${course.programReferences.length ? `<ul class="program-links">${course.programReferences.map(reference => `<li><strong>${escapeHtml(reference.program)}</strong><br>${escapeHtml(reference.section)}</li>`).join('')}</ul>` : '<p>No direct program reference was found. Broad elective rules may still apply.</p>'}
-  <div class="dialog-actions"><button id="dialogAddCourse" class="primary-button" ${alreadyAdded ? 'disabled' : ''}>${alreadyAdded ? 'Already in plan' : 'Add to my plan'}</button><a href="${course.sourceUrl}" target="_blank" rel="noreferrer">Open official catalog page ↗</a></div>`;
+  <div class="dialog-actions"><button id="dialogAddCourse" class="primary-button" ${alreadyAdded ? 'disabled' : ''}>${alreadyAdded ? 'Already in plan' : 'Add to my plan'}</button><a href="${course.sourceUrl}" target="_blank" rel="noreferrer">${course.scheduleOnly ? 'Open Banner class search' : 'Open official catalog page'} ↗</a></div>`;
   $('#courseDialog').showModal();
   $('#dialogAddCourse').addEventListener('click', () => { addCourseFromInput(course.code); $('#courseDialog').close(); });
 }
@@ -1240,7 +1256,7 @@ function bindEvents() {
     renderCourses();
     const schedule = await loadScheduleForCode(code);
     if ($('#courseSemester').value !== code) return;
-    $('#courseSemesterStatus').textContent = schedule ? `Showing catalog courses offered in ${schedule.term.replace(/\s*\(View Only\)/i, '')}. Check Banner for section-specific attributes.` : 'Schedule could not be loaded. Please try again later.';
+    $('#courseSemesterStatus').textContent = schedule ? `Showing courses offered in ${schedule.term.replace(/\s*\(View Only\)/i, '')}, including schedule-only courses. Check Banner for section-specific attributes.` : 'Schedule could not be loaded. Please try again later.';
     renderCourses();
   });
   ['geFilter', 'programFilter', 'explicitOnly'].forEach(id => $('#' + id).addEventListener('change', () => { visibleLimit = 30; renderCourses(); if ($('#geFilter').value === 'LAB' && !$('#courseSemester').value) loadLabScheduleCandidates(); }));
