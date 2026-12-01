@@ -5,6 +5,8 @@ let scheduleLimit = 30;
 let visibleLimit = 30;
 let recommendedDraft = [];
 let recommendationCleared = false;
+let labScheduleCandidates = new Set();
+let labSchedulesLoading = null;
 const STORAGE_KEY = 'denisonPathwaysPlanV1';
 let plan = { majors: [], minors: [], courses: [], otherCredits: 0, gpa: '', startYear: 2026 };
 const SEMESTERS = [
@@ -107,6 +109,7 @@ async function loadScheduleIndex() {
     if (!Array.isArray(terms) || !terms.every(item => /^20\d{2}(20|40)$/.test(item.code))) throw new Error('Invalid schedule index');
     $('#courseSemester').innerHTML = '<option value="">All catalog courses</option>' + terms.map(item => `<option value="${escapeHtml(item.code)}">${escapeHtml(item.label)}</option>`).join('');
     $('#courseSemesterStatus').textContent = 'Semester results include courses found in the current catalog. Check Banner for section-specific attributes.';
+    if ($('#geFilter').value === 'LAB' && !$('#courseSemester').value) loadLabScheduleCandidates();
   } catch (_) { $('#courseSemesterStatus').textContent = 'Semester list unavailable. Please try again later.'; }
 }
 
@@ -938,12 +941,31 @@ function bindPlannerResultEvents() {
 // by itself prove that a particular section satisfies the lab GE requirement.
 function possibleLabCourse(course, schedule) {
   const mentionsLab = /\b(?:lab|laboratory|laboratories)\b/i.test(course.description) && !/\bnon[- ]lab science\b/i.test(course.description);
-  if (!schedule) return course.ge.some(tag => tag.id === 'SCI') && mentionsLab;
+  if (!schedule) return labScheduleCandidates.has(course.code) || (course.ge.some(tag => tag.id === 'SCI') && mentionsLab);
   return schedule.sections.some(section => {
     if (section.code !== course.code || !section.attributes.includes('Science Divisional GE') || section.attributes.some(attribute => /non[- ]lab science/i.test(attribute))) return false;
     const meetings = new Set((section.meetings || []).filter(meeting => meeting.start && meeting.end && meeting.days?.length).map(meeting => JSON.stringify([meeting.days, meeting.start, meeting.end])));
     return meetings.size > 1 || mentionsLab;
   });
+}
+
+async function loadLabScheduleCandidates() {
+  if (labSchedulesLoading) return labSchedulesLoading;
+  const codes = [...$('#courseSemester').options].map(option => option.value).filter(Boolean);
+  if (!codes.length) return;
+  labSchedulesLoading = (async () => {
+    const schedules = await Promise.all(codes.map(loadScheduleForCode));
+    const byCode = new Map(data.courses.map(course => [course.code, course]));
+    for (const schedule of schedules.filter(Boolean)) {
+      for (const section of schedule.sections) {
+        const course = byCode.get(section.code);
+        if (course && !labScheduleCandidates.has(course.code) && possibleLabCourse(course, { sections: [section] })) labScheduleCandidates.add(course.code);
+      }
+    }
+    if ($('#geFilter').value === 'LAB' && !$('#courseSemester').value) renderCourses();
+    if (schedules.some(schedule => !schedule)) labSchedulesLoading = null;
+  })();
+  return labSchedulesLoading;
 }
 
 function filteredCourses() {
@@ -1199,7 +1221,7 @@ function bindEvents() {
   $('#courseSemester').addEventListener('change', async event => {
     const code = event.target.value;
     visibleLimit = 30;
-    if (!code) { $('#courseSemesterStatus').textContent = 'Showing all current catalog courses.'; renderCourses(); return; }
+    if (!code) { $('#courseSemesterStatus').textContent = 'Showing all current catalog courses.'; renderCourses(); if ($('#geFilter').value === 'LAB') loadLabScheduleCandidates(); return; }
     $('#courseSemesterStatus').textContent = 'Loading semester schedule…';
     renderCourses();
     const schedule = await loadScheduleForCode(code);
@@ -1207,7 +1229,7 @@ function bindEvents() {
     $('#courseSemesterStatus').textContent = schedule ? `Showing catalog courses offered in ${schedule.term.replace(/\s*\(View Only\)/i, '')}. Check Banner for section-specific attributes.` : 'Schedule could not be loaded. Please try again later.';
     renderCourses();
   });
-  ['geFilter', 'programFilter', 'explicitOnly'].forEach(id => $('#' + id).addEventListener('change', () => { visibleLimit = 30; renderCourses(); }));
+  ['geFilter', 'programFilter', 'explicitOnly'].forEach(id => $('#' + id).addEventListener('change', () => { visibleLimit = 30; renderCourses(); if ($('#geFilter').value === 'LAB' && !$('#courseSemester').value) loadLabScheduleCandidates(); }));
   $('#programSelect').addEventListener('change', event => renderProgram(event.target.value));
   $('#clearFilters').addEventListener('click', () => { $('#globalSearch').value = ''; $('#courseSearch').value = ''; $('#courseSemester').value = ''; $('#courseSemesterStatus').textContent = 'Showing all current catalog courses.'; $('#geFilter').value = ''; $('#programFilter').value = ''; $('#explicitOnly').checked = false; visibleLimit = 30; renderCourses(); });
   $('#showMore').addEventListener('click', () => { visibleLimit += 30; renderCourses(); });
