@@ -156,6 +156,10 @@
         <label for="courseSearch">Search courses
           <input id="courseSearch" type="search" placeholder="Course code, title, subject, or keyword" autocomplete="off">
         </label>
+        <label for="courseSemester">Semester
+          <select id="courseSemester"><option value="">All catalog courses</option></select>
+        </label>
+        <p id="courseSemesterStatus" class="filter-note" aria-live="polite"></p>
         <label>GE or competency
           <select id="geFilter"><option value="">All requirements</option></select>
         </label>
@@ -249,6 +253,6 @@
   </dialog>
 
   <footer>Built from Denison University’s official 2026–2027 Academic Catalog. <span id="retrievedDate"></span></footer>
-  <script src="app.js?v=20261201-10"></script>
+  <script src="app.js?v=20261201-11"></script>
 </body>
 </html>

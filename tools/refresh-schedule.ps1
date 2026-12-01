@@ -32,4 +32,12 @@ if (-not $TermCode) {
   $currentTarget = Join-Path $PSScriptRoot '../data/schedule.json'
   [System.IO.File]::WriteAllText([System.IO.Path]::GetFullPath($currentTarget), $json, [System.Text.UTF8Encoding]::new($false))
 }
+$index = @(Get-ChildItem -LiteralPath (Join-Path $PSScriptRoot '../data') -Filter 'schedule-*.json' | Where-Object { $_.BaseName -match '^schedule-(20\d{2}(20|40))$' } | ForEach-Object {
+  $saved = Get-Content -Raw -LiteralPath $_.FullName | ConvertFrom-Json
+  if ($saved.termCode -ne $_.BaseName.Substring(9) -or @($saved.sections).Count -ne $saved.total -or $saved.total -lt 100) { throw "Invalid archived schedule: $($_.Name)" }
+  [ordered]@{code=$saved.termCode;label=($saved.term -replace '\s*\(View Only\)', '')}
+} | Sort-Object { $_.code } -Descending)
+if (-not $index.Count) { throw 'No valid semester schedules available for the index.' }
+$indexPath = Join-Path $PSScriptRoot '../data/schedule-index.json'
+[System.IO.File]::WriteAllText([System.IO.Path]::GetFullPath($indexPath), (ConvertTo-Json -InputObject $index -Depth 4 -Compress), [System.Text.UTF8Encoding]::new($false))
 Write-Output "Imported $($sections.Count) sections for $($term.description)."

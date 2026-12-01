@@ -95,6 +95,22 @@ async function init() {
   renderMajorComparison();
   loadSchedule();
   loadTermSchedules();
+  loadScheduleIndex();
+}
+
+async function loadScheduleIndex() {
+  try {
+    const response = await fetch('data/schedule-index.json', { cache: 'no-cache' });
+    if (!response.ok) throw new Error('Schedule index unavailable');
+    const terms = await response.json();
+    if (!Array.isArray(terms) || !terms.every(item => /^20\d{2}(20|40)$/.test(item.code))) throw new Error('Invalid schedule index');
+    $('#courseSemester').innerHTML = '<option value="">All catalog courses</option>' + terms.map(item => `<option value="${escapeHtml(item.code)}">${escapeHtml(item.label)}</option>`).join('');
+    $('#courseSemesterStatus').textContent = 'Semester results include courses found in the current catalog. Check Banner for section-specific attributes.';
+  } catch (_) { $('#courseSemesterStatus').textContent = 'Semester list unavailable. Please try again later.'; }
+}
+
+function courseMatchesSchedule(course, code, schedule) {
+  return !code || Boolean(schedule && schedule.termCode === code && schedule.sections.some(section => section.code === course.code));
 }
 
 async function loadTermSchedules() {
@@ -916,13 +932,15 @@ function bindPlannerResultEvents() {
 
 function filteredCourses() {
   const query = ($('#courseSearch').value || $('#globalSearch').value).trim().toLowerCase(), ge = $('#geFilter').value, program = $('#programFilter').value, explicit = $('#explicitOnly').checked;
+  const semester = $('#courseSemester').value;
+  const schedule = schedulesByTerm.get(semester);
   return data.courses.filter(course => {
     const haystack = `${course.code} ${course.title} ${course.description} ${course.subjectName}`.toLowerCase();
     const queryMatch = !query || haystack.includes(query) || course.programReferences.some(reference => `${reference.program} ${reference.section}`.toLowerCase().includes(query));
     const geMatch = !ge || course.ge.some(tag => tag.id === ge && (!explicit || ['explicit', 'conditional'].includes(tag.confidence)));
     const programMatch = !program || course.programReferences.some(reference => reference.slug === program);
     const evidenceMatch = !explicit || (!ge && course.ge.some(tag => ['explicit', 'conditional'].includes(tag.confidence))) || Boolean(program);
-    return queryMatch && geMatch && programMatch && evidenceMatch;
+    return queryMatch && geMatch && programMatch && evidenceMatch && courseMatchesSchedule(course, semester, schedule);
   });
 }
 
@@ -932,7 +950,7 @@ function renderCourses() {
   $('#courseResults').innerHTML = courses.slice(0, visibleLimit).map(course => `<article class="course-card" data-code="${course.code}" role="button" tabindex="0" aria-label="View ${course.code} ${escapeHtml(course.title)}">
     <div class="course-code">${course.code}</div><div><h3>${escapeHtml(course.title)}</h3><p>${escapeHtml(course.description.slice(0, 180))}${course.description.length > 180 ? '…' : ''}</p>
     <div class="tag-row">${course.ge.slice(0, 5).map(tag => `<span class="tag ${tag.confidence}">${escapeHtml(tag.label)}</span>`).join('')}${course.programReferences.length ? `<span class="tag">${course.programReferences.length} program ${course.programReferences.length === 1 ? 'match' : 'matches'}</span>` : ''}</div></div>
-    <span class="credits">${escapeHtml(course.credits)}</span></article>`).join('') || '<p>No courses match those filters.</p>';
+    <span class="credits">${escapeHtml(course.credits)}</span></article>`).join('') || ($('#courseSemester').value && !schedulesByTerm.has($('#courseSemester').value) ? '<p>The selected semester schedule is loading or unavailable.</p>' : '<p>No courses match those filters.</p>');
   $('#showMore').hidden = courses.length <= visibleLimit;
   $$('.course-card').forEach(card => {
     card.addEventListener('click', () => openCourse(card.dataset.code));
@@ -1157,9 +1175,20 @@ function bindEvents() {
   }));
   $('#globalSearch').addEventListener('input', () => { $('#courseSearch').value = $('#globalSearch').value; visibleLimit = 30; renderCourses(); if ($('#globalSearch').value.trim()) switchView('courses'); });
   $('#courseSearch').addEventListener('input', () => { $('#globalSearch').value = $('#courseSearch').value; visibleLimit = 30; renderCourses(); });
+  $('#courseSemester').addEventListener('change', async event => {
+    const code = event.target.value;
+    visibleLimit = 30;
+    if (!code) { $('#courseSemesterStatus').textContent = 'Showing all current catalog courses.'; renderCourses(); return; }
+    $('#courseSemesterStatus').textContent = 'Loading semester schedule…';
+    renderCourses();
+    const schedule = await loadScheduleForCode(code);
+    if ($('#courseSemester').value !== code) return;
+    $('#courseSemesterStatus').textContent = schedule ? `Showing catalog courses offered in ${schedule.term.replace(/\s*\(View Only\)/i, '')}. Check Banner for section-specific attributes.` : 'Schedule could not be loaded. Please try again later.';
+    renderCourses();
+  });
   ['geFilter', 'programFilter', 'explicitOnly'].forEach(id => $('#' + id).addEventListener('change', () => { visibleLimit = 30; renderCourses(); }));
   $('#programSelect').addEventListener('change', event => renderProgram(event.target.value));
-  $('#clearFilters').addEventListener('click', () => { $('#globalSearch').value = ''; $('#courseSearch').value = ''; $('#geFilter').value = ''; $('#programFilter').value = ''; $('#explicitOnly').checked = false; visibleLimit = 30; renderCourses(); });
+  $('#clearFilters').addEventListener('click', () => { $('#globalSearch').value = ''; $('#courseSearch').value = ''; $('#courseSemester').value = ''; $('#courseSemesterStatus').textContent = 'Showing all current catalog courses.'; $('#geFilter').value = ''; $('#programFilter').value = ''; $('#explicitOnly').checked = false; visibleLimit = 30; renderCourses(); });
   $('#showMore').addEventListener('click', () => { visibleLimit += 30; renderCourses(); });
   ['electiveTerm', 'electiveSubject', 'electiveLevel', 'electiveReady'].forEach(id => $('#' + id).addEventListener('change', renderElectives));
   $('#generateRecommendedPlan').addEventListener('click', () => renderRecommendedPlan(true));
@@ -1247,6 +1276,7 @@ if (typeof module !== 'undefined' && module.exports) {
   module.exports = {
     setTestState(nextData, nextPlan) { data = nextData; plan = normalizePlanShape(nextPlan); },
     courseAvailability,
+    courseMatchesSchedule,
     academicYearForTerms,
     explicitCatalogChoices,
     auditCourseChoices,
