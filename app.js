@@ -937,8 +937,12 @@ function bindPlannerResultEvents() {
 // A laboratory mentioned in a science course is a useful lead, but does not
 // by itself prove that a particular section satisfies the lab GE requirement.
 function possibleLabCourse(course, schedule) {
-  if (!schedule || !/\b(?:lab|laboratory|laboratories)\b/i.test(course.description) || /\bnon[- ]lab science\b/i.test(course.description)) return false;
-  return schedule.sections.some(section => section.code === course.code && section.attributes.includes('Science Divisional GE') && !section.attributes.some(attribute => /non[- ]lab science/i.test(attribute)));
+  if (!schedule) return false;
+  return schedule.sections.some(section => {
+    if (section.code !== course.code || !section.attributes.includes('Science Divisional GE') || section.attributes.some(attribute => /non[- ]lab science/i.test(attribute))) return false;
+    const meetings = new Set((section.meetings || []).filter(meeting => meeting.start && meeting.end && meeting.days?.length).map(meeting => JSON.stringify([meeting.days, meeting.start, meeting.end])));
+    return meetings.size > 1 || (/\b(?:lab|laboratory|laboratories)\b/i.test(course.description) && !/\bnon[- ]lab science\b/i.test(course.description));
+  });
 }
 
 function filteredCourses() {
@@ -948,7 +952,9 @@ function filteredCourses() {
   return data.courses.filter(course => {
     const haystack = `${course.code} ${course.title} ${course.description} ${course.subjectName}`.toLowerCase();
     const queryMatch = !query || haystack.includes(query) || course.programReferences.some(reference => `${reference.program} ${reference.section}`.toLowerCase().includes(query));
-    const geMatch = !ge || course.ge.some(tag => tag.id === ge && (!explicit || ['explicit', 'conditional'].includes(tag.confidence))) || (ge === 'LAB' && !explicit && possibleLabCourse(course, schedule));
+    const catalogMatch = course.ge.some(tag => tag.id === ge && (!explicit || ['explicit', 'conditional'].includes(tag.confidence)));
+    const eligibleLabSection = !semester || schedule?.sections.some(section => section.code === course.code && section.attributes.includes('Science Divisional GE') && !section.attributes.some(attribute => /non[- ]lab science/i.test(attribute)));
+    const geMatch = !ge || (catalogMatch && (ge !== 'LAB' || eligibleLabSection)) || (ge === 'LAB' && !explicit && possibleLabCourse(course, schedule));
     const programMatch = !program || course.programReferences.some(reference => reference.slug === program);
     const evidenceMatch = !explicit || (!ge && course.ge.some(tag => ['explicit', 'conditional'].includes(tag.confidence))) || Boolean(program);
     return queryMatch && geMatch && programMatch && evidenceMatch && courseMatchesSchedule(course, semester, schedule);
@@ -960,7 +966,7 @@ function renderCourses() {
   const labFilter = $('#geFilter').value === 'LAB';
   const schedule = schedulesByTerm.get($('#courseSemester').value);
   $('#resultCount').textContent = `${courses.length.toLocaleString()} matches`;
-  const labNote = labFilter ? '<p>Possible lab courses are based on the course description and the semester’s science designation. Confirm the lab GE for your section in Banner or with the registrar.</p>' : '';
+  const labNote = labFilter ? '<p>Possible lab courses have a science designation and an additional meeting or a lab mentioned in the catalog. Sections marked non-lab science are excluded. Confirm the lab GE for your section in Banner or with the registrar.</p>' : '';
   $('#courseResults').innerHTML = labNote + (courses.slice(0, visibleLimit).map(course => `<article class="course-card" data-code="${course.code}" role="button" tabindex="0" aria-label="View ${course.code} ${escapeHtml(course.title)}">
     <div class="course-code">${course.code}</div><div><h3>${escapeHtml(course.title)}</h3><p>${escapeHtml(course.description.slice(0, 180))}${course.description.length > 180 ? '…' : ''}</p>
     <div class="tag-row">${labFilter && !course.ge.some(tag => tag.id === 'LAB') && possibleLabCourse(course, schedule) ? '<span class="tag inferred">Possible science lab — confirm section</span>' : ''}${course.ge.slice(0, 5).map(tag => `<span class="tag ${tag.confidence}">${escapeHtml(tag.label)}</span>`).join('')}${course.programReferences.length ? `<span class="tag">${course.programReferences.length} program ${course.programReferences.length === 1 ? 'match' : 'matches'}</span>` : ''}</div></div>
